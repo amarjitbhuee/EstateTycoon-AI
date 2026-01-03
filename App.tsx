@@ -1,4 +1,3 @@
-
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { GameState, Property, Notification, Upgrade, Unit } from './types';
 import { 
@@ -14,6 +13,24 @@ import PropertyCard from './components/PropertyCard';
 type TabType = 'market' | 'portfolio' | 'menu';
 type SortType = 'price' | 'capRate' | 'condition' | 'unitRent';
 type SortOrder = 'asc' | 'desc';
+
+interface LeadForm {
+  name: string;
+  email: string;
+  phone: string;
+  location: string;
+  message: string;
+  consent: boolean;
+}
+
+const Disclaimer: React.FC = () => (
+  <div className="bg-amber-50/50 border border-amber-100 p-4 rounded-2xl mb-8">
+    <p className="text-[10px] text-amber-800 font-semibold leading-relaxed uppercase tracking-tight text-center">
+      <i className="fa-solid fa-triangle-exclamation mr-2"></i>
+      Entertainment Purpose Only: All property values, rental yields, expenses, and market fluctuations are simulated. This data is not accurate or reliable for real-world real estate investing or financial planning.
+    </p>
+  </div>
+);
 
 const App: React.FC = () => {
   const [state, setState] = useState<GameState>({
@@ -32,6 +49,17 @@ const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabType>('market');
   const [currentTime, setCurrentTime] = useState(Date.now());
   
+  // Realtor Lead State
+  const [isLeadModalOpen, setIsLeadModalOpen] = useState(false);
+  const [leadForm, setLeadForm] = useState<LeadForm>({ 
+    name: '', 
+    email: '', 
+    phone: '', 
+    location: '',
+    message: '',
+    consent: false 
+  });
+
   // Interaction State
   const [downPaymentPct, setDownPaymentPct] = useState(DOWN_PAYMENT_MIN_PCT);
   const [sortBy, setSortBy] = useState<SortType>('price');
@@ -90,7 +118,6 @@ const App: React.FC = () => {
     setState(prev => {
       let totalPnlThisMonth = 0;
       const updatedPortfolio = prev.portfolio.map(p => {
-        // Financial logic
         const taxes = (p.purchasePrice || p.basePrice) * (TAX_RATE_ANNUAL / 12);
         const insurance = INSURANCE_MONTHLY[p.neighborhood];
         const income = p.units.reduce((acc, u) => u.isRented ? acc + u.rentAmount : acc, 0);
@@ -99,10 +126,8 @@ const App: React.FC = () => {
         const pnl = income - (p.monthlyMortgagePayment + taxes + insurance + mgmtFee + maintenanceFee);
         totalPnlThisMonth += pnl;
 
-        // Market appreciation
         const totalMarketMultiplier = event.multiplier * monthlyBaseline;
         
-        // Amortization: Pay down loan
         let newLoanBalance = p.loanBalance;
         if (p.loanBalance > 0) {
           const monthlyRate = MORTGAGE_INTEREST_RATE / 12;
@@ -136,14 +161,55 @@ const App: React.FC = () => {
 
   const refreshMarket = useCallback(async () => {
     setIsProcessing(true);
-    const availablePool = HARDCODED_PROPERTIES.filter(p => !stateRef.current.portfolio.some(owned => owned.id === p.id));
+    // Calculate the cumulative appreciation factor for the current month
+    const trendFactor = Math.pow(1 + (ANNUAL_APPRECIATION_BASE / 12), stateRef.current.month - 1);
+
+    const availablePool = HARDCODED_PROPERTIES
+      .filter(p => !stateRef.current.portfolio.some(owned => owned.id === p.id))
+      .map(p => ({
+        ...p,
+        basePrice: Math.floor(p.basePrice * trendFactor),
+        currentValue: Math.floor(p.currentValue * trendFactor),
+        units: p.units.map(u => ({
+          ...u,
+          rentAmount: Math.floor(u.rentAmount * trendFactor)
+        }))
+      }));
+
+    // Split pool to ensure Bakersfield representation (10% minimum)
+    const bakersfieldPool = availablePool.filter(p => 
+      p.name.toLowerCase().includes('bakersfield') || 
+      p.address.toLowerCase().includes('bakersfield')
+    );
+    const otherPool = availablePool.filter(p => 
+      !p.name.toLowerCase().includes('bakersfield') && 
+      !p.address.toLowerCase().includes('bakersfield')
+    );
+
+    const minBakersfieldCount = Math.ceil(MAX_MARKET_PROPERTIES * 0.10);
     const selectedPool: Property[] = [];
-    const poolCopy = [...availablePool];
-    for (let i = 0; i < Math.min(MAX_MARKET_PROPERTIES, poolCopy.length); i++) {
-      selectedPool.push(poolCopy.splice(Math.floor(Math.random() * poolCopy.length), 1)[0]);
+
+    // Ensure Bakersfield properties are included if available
+    const bakCopy = [...bakersfieldPool];
+    for (let i = 0; i < minBakersfieldCount && bakCopy.length > 0; i++) {
+      selectedPool.push(bakCopy.splice(Math.floor(Math.random() * bakCopy.length), 1)[0]);
     }
+
+    // Fill the rest of the market slots
+    const remainingPool = [...bakCopy, ...otherPool];
+    while (selectedPool.length < Math.min(MAX_MARKET_PROPERTIES, availablePool.length) && remainingPool.length > 0) {
+      selectedPool.push(remainingPool.splice(Math.floor(Math.random() * remainingPool.length), 1)[0]);
+    }
+
+    // Shuffle the final selection so Bakersfield isn't always first
+    for (let i = selectedPool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [selectedPool[i], selectedPool[j]] = [selectedPool[j], selectedPool[i]];
+    }
+
     setState(prev => ({ ...prev, market: selectedPool }));
     setIsProcessing(false);
+    
     selectedPool.forEach(async (property) => {
       try {
         const aiImage = await generatePropertyImage(property);
@@ -175,7 +241,7 @@ const App: React.FC = () => {
       ...property, 
       isOwned: true, 
       purchasePrice: property.basePrice, 
-      purchaseMonth: state.month, // Store the purchase month
+      purchaseMonth: state.month,
       loanBalance: loanAmount, 
       monthlyMortgagePayment: Math.floor(mortgagePayment), 
       monthlyTaxes: Math.floor(property.basePrice * (TAX_RATE_ANNUAL / 12)), 
@@ -210,22 +276,28 @@ const App: React.FC = () => {
 
   const applyUpgrade = (propertyId: string, upgrade: Upgrade, unitId?: string) => {
     if (state.cash < upgrade.cost) { addNotification("Insufficient funds!", "error"); return; }
+    
+    // Forced appreciation: Value increases by (Cost * ROI Multiplier)
+    const valueAdd = Math.floor(upgrade.cost * upgrade.valueBoost);
+    // Rent boost: Rents increase slightly relative to the value improvement
+    const rentMultiplier = 1 + (upgrade.valueBoost * 0.05); 
+
     setState(prev => {
       const updatedPortfolio = prev.portfolio.map(p => {
         if (p.id === propertyId) {
-          const rentBoost = 1 + upgrade.valueBoost * 0.7;
           if (upgrade.scope === 'unit' && unitId) {
             return {
               ...p,
               condition: Math.min(100, p.condition + Math.floor(upgrade.conditionBoost / p.units.length)),
-              units: p.units.map(u => u.id === unitId ? { ...u, condition: Math.min(100, u.condition + upgrade.conditionBoost), rentAmount: Math.floor(u.rentAmount * rentBoost), upgrades: u.upgrades.map(sup => sup.id === upgrade.id ? { ...sup, isApplied: true } : sup) } : u),
-              currentValue: Math.floor(p.currentValue * (1 + upgrade.valueBoost))
+              units: p.units.map(u => u.id === unitId ? { ...u, condition: Math.min(100, u.condition + upgrade.conditionBoost), rentAmount: Math.floor(u.rentAmount * rentMultiplier), upgrades: u.upgrades.map(sup => sup.id === upgrade.id ? { ...sup, isApplied: true } : sup) } : u),
+              currentValue: p.currentValue + valueAdd
             };
           } else if (upgrade.scope === 'building') {
             return {
               ...p,
               condition: Math.min(100, p.condition + upgrade.conditionBoost),
-              currentValue: Math.floor(p.currentValue * (1 + upgrade.valueBoost)),
+              currentValue: p.currentValue + valueAdd,
+              units: p.units.map(u => ({ ...u, rentAmount: Math.floor(u.rentAmount * (1 + (rentMultiplier - 1) / p.units.length)) })),
               upgrades: p.upgrades.map(bup => bup.id === upgrade.id ? { ...bup, isApplied: true } : bup)
             };
           }
@@ -234,21 +306,22 @@ const App: React.FC = () => {
       });
       return { ...prev, cash: prev.cash - upgrade.cost, portfolio: updatedPortfolio };
     });
+
     setSelectedProperty(prev => {
       if (!prev || prev.id !== propertyId) return prev;
-      const rentBoost = 1 + upgrade.valueBoost * 0.7;
       if (upgrade.scope === 'unit' && unitId) {
         return {
           ...prev,
           condition: Math.min(100, prev.condition + Math.floor(upgrade.conditionBoost / prev.units.length)),
-          units: prev.units.map(u => u.id === unitId ? { ...u, condition: Math.min(100, u.condition + upgrade.conditionBoost), rentAmount: Math.floor(u.rentAmount * rentBoost), upgrades: u.upgrades.map(sup => sup.id === upgrade.id ? { ...sup, isApplied: true } : sup) } : u),
-          currentValue: Math.floor(prev.currentValue * (1 + upgrade.valueBoost))
+          units: prev.units.map(u => u.id === unitId ? { ...u, condition: Math.min(100, u.condition + upgrade.conditionBoost), rentAmount: Math.floor(u.rentAmount * rentMultiplier), upgrades: u.upgrades.map(sup => sup.id === upgrade.id ? { ...sup, isApplied: true } : sup) } : u),
+          currentValue: prev.currentValue + valueAdd
         };
       } else {
         return {
           ...prev,
-          condition: Math.min(100, prev.condition + Math.floor(upgrade.conditionBoost / prev.units.length)),
-          currentValue: Math.floor(prev.currentValue * (1 + upgrade.valueBoost)),
+          condition: Math.min(100, prev.condition + upgrade.conditionBoost),
+          currentValue: prev.currentValue + valueAdd,
+          units: prev.units.map(u => ({ ...u, rentAmount: Math.floor(u.rentAmount * (1 + (rentMultiplier - 1) / prev.units.length)) })),
           upgrades: prev.upgrades.map(bup => bup.id === upgrade.id ? { ...bup, isApplied: true } : bup)
         };
       }
@@ -330,9 +403,34 @@ const App: React.FC = () => {
     }
   };
 
+  const handleLeadSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!leadForm.consent) {
+      addNotification("Please accept communications to proceed.", "warning");
+      return;
+    }
+    const subject = encodeURIComponent('EstateTycoon Ai Lead');
+    const body = encodeURIComponent(
+      `EstateTycoon AI Lead Details:\n\n` +
+      `Name: ${leadForm.name}\n` +
+      `Email: ${leadForm.email}\n` +
+      `Phone: ${leadForm.phone}\n` +
+      `Interested Location: ${leadForm.location}\n` +
+      `User Message: ${leadForm.message}\n\n` +
+      `Accepts Calls/Texts/Emails: YES\n\n` +
+      `In-Game Portfolio Summary:\n` +
+      `Available Cash: $${state.cash.toLocaleString()}\n` +
+      `Total Properties: ${state.portfolio.length}\n` +
+      `Monthly Cash Flow: $${totalMonthlyCashFlow.toLocaleString()}`
+    );
+    // User requested to email ajbhuee@gmail.com for lead tracking
+    window.location.href = `mailto:ajbhuee@gmail.com?subject=${subject}&body=${body}`;
+    setIsLeadModalOpen(false);
+    addNotification("Professional Realtor consultation initiated!", "success");
+  };
+
   return (
     <div className="flex flex-col lg:flex-row h-screen bg-slate-50 overflow-hidden">
-      {/* DESKTOP SIDEBAR */}
       <aside className="hidden lg:flex w-80 bg-slate-900 text-white flex-col p-8 flex-shrink-0 z-10 border-r border-white/5">
         <div className="flex items-center gap-3 mb-10">
           <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center shadow-lg"><i className="fa-solid fa-building-columns"></i></div>
@@ -342,7 +440,25 @@ const App: React.FC = () => {
           <button onClick={() => setActiveTab('market')} className={`w-full flex items-center gap-3 px-6 py-4 rounded-2xl transition-all ${activeTab === 'market' ? 'bg-white/10 text-white shadow-inner' : 'text-slate-400 hover:text-white hover:bg-white/5'}`}><i className="fa-solid fa-city"></i> Market</button>
           <button onClick={() => setActiveTab('portfolio')} className={`w-full flex items-center gap-3 px-6 py-4 rounded-2xl transition-all ${activeTab === 'portfolio' ? 'bg-white/10 text-white shadow-inner' : 'text-slate-400 hover:text-white hover:bg-white/5'}`}><i className="fa-solid fa-chart-line"></i> Portfolio</button>
         </nav>
-        <div className="mt-10">
+
+        {/* SIDEBAR REALTOR CONNECT CARD */}
+        <div className="my-8 p-6 bg-white/5 rounded-3xl border border-white/10 space-y-4 animate-fade-in">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center text-sm shadow-lg"><i className="fa-solid fa-handshake"></i></div>
+            <div>
+              <p className="text-[10px] font-black uppercase text-blue-400 tracking-widest">Real World</p>
+              <p className="text-xs font-bold text-white">Expert Consultation</p>
+            </div>
+          </div>
+          <button 
+            onClick={() => setIsLeadModalOpen(true)} 
+            className="w-full bg-white text-slate-900 py-3 rounded-xl font-black uppercase text-[10px] tracking-widest hover:bg-slate-200 transition-all shadow-lg active:scale-95"
+          >
+            Connect with Realtor
+          </button>
+        </div>
+
+        <div className="mt-auto">
           <div className="bg-white/5 p-6 rounded-[2rem] border border-white/10 mb-6 space-y-4">
             <div>
               <p className="text-[10px] text-slate-400 font-bold uppercase mb-1">Available Capital</p>
@@ -364,7 +480,6 @@ const App: React.FC = () => {
         </div>
       </aside>
 
-      {/* MAIN CONTENT */}
       <main className="flex-1 h-full overflow-y-auto p-4 lg:p-12 pb-32 lg:pb-12 scroll-smooth">
         {activeTab === 'menu' ? (
           <div className="max-w-3xl mx-auto space-y-12 py-10 animate-fade-in">
@@ -372,6 +487,8 @@ const App: React.FC = () => {
                <h2 className="text-5xl font-black text-slate-900 tracking-tighter">COMMAND CENTER</h2>
                <p className="text-slate-500 font-bold uppercase tracking-widest text-xs">Portfolio Analysis & Market Forecasts</p>
             </header>
+
+            <Disclaimer />
             
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="bg-white p-8 rounded-[2.5rem] shadow-sm border border-slate-100 space-y-6">
@@ -393,10 +510,34 @@ const App: React.FC = () => {
                    <p className="text-2xl font-black mb-1">Month {state.month}</p>
                    <p className="text-slate-400 text-xs font-bold uppercase tracking-widest">{getTimeLeft()} until market refresh</p>
                  </div>
-                 <button onClick={processMonthEnd} className="w-full bg-blue-600 py-4 rounded-2xl font-black uppercase text-xs tracking-widest hover:bg-blue-700 transition-all active:scale-95 shadow-lg">
-                    Process Next Cycle
-                 </button>
+                 <div className="space-y-3">
+                   <button onClick={processMonthEnd} className="w-full bg-blue-600 py-4 rounded-2xl font-black uppercase text-xs tracking-widest hover:bg-blue-700 transition-all active:scale-95 shadow-lg flex items-center justify-center gap-2">
+                      <i className="fa-solid fa-forward"></i> Next Cycle
+                   </button>
+                 </div>
               </div>
+            </div>
+
+            {/* REAL WORLD INVESTMENT CARD */}
+            <div className="bg-white p-10 rounded-[2.5rem] shadow-sm border-2 border-blue-500/10 flex flex-col items-center text-center space-y-6 animate-fade-in relative overflow-hidden">
+               <div className="absolute top-0 right-0 p-8 opacity-[0.03] pointer-events-none">
+                 <i className="fa-solid fa-earth-americas text-[120px]"></i>
+               </div>
+               <div className="w-20 h-20 bg-blue-600 text-white rounded-[2rem] flex items-center justify-center shadow-2xl text-3xl mb-2">
+                  <i className="fa-solid fa-handshake"></i>
+               </div>
+               <div className="space-y-2">
+                  <h4 className="text-3xl font-black text-slate-900 tracking-tighter">Ready to invest in real life?</h4>
+                  <p className="text-slate-500 font-bold max-w-lg leading-relaxed">
+                    Transition your digital strategy into the real California property market. Get professional consultation from local experts to start your real-world portfolio.
+                  </p>
+               </div>
+               <button 
+                  onClick={() => setIsLeadModalOpen(true)} 
+                  className="bg-slate-900 text-white px-12 py-5 rounded-[2rem] font-black uppercase text-sm tracking-widest hover:bg-slate-800 transition-all active:scale-95 shadow-xl flex items-center gap-3"
+               >
+                  Connect with a Realtor
+               </button>
             </div>
 
             <div className="bg-white p-8 rounded-[2.5rem] border border-slate-100">
@@ -433,6 +574,8 @@ const App: React.FC = () => {
               )}
             </header>
 
+            <Disclaimer />
+
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-6">
               {getSortedProperties(activeTab === 'market' ? state.market : state.portfolio).map(p => (
                 <PropertyCard 
@@ -455,7 +598,107 @@ const App: React.FC = () => {
         )}
       </main>
 
-      {/* MOBILE TAB NAV */}
+      {/* REALTOR LEAD MODAL */}
+      {isLeadModalOpen && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/90 backdrop-blur-md p-4">
+          <div className="absolute inset-0" onClick={() => setIsLeadModalOpen(false)}></div>
+          <div className="bg-white w-full max-w-lg rounded-[3rem] shadow-2xl p-6 lg:p-10 relative animate-fade-in overflow-y-auto max-h-[95vh]">
+             <header className="mb-6 p-6 bg-slate-50 rounded-3xl border border-slate-100 flex flex-col md:flex-row items-center gap-6">
+               <div className="w-24 h-24 bg-blue-600 text-white rounded-[2rem] flex items-center justify-center shadow-xl text-4xl shrink-0">
+                 <i className="fa-solid fa-user-tie"></i>
+               </div>
+               <div className="text-center md:text-left">
+                 <h3 className="text-2xl font-black text-slate-900 tracking-tight">AJ Bhuee</h3>
+                 <p className="text-blue-600 text-[10px] font-black uppercase tracking-widest">DRE#: 01906247</p>
+                 <p className="text-slate-500 text-sm font-bold uppercase tracking-tight mt-1">Watson Realty</p>
+                 <p className="text-slate-400 text-[11px] font-bold mt-1">ajbhuee@watsonrealty.com</p>
+               </div>
+             </header>
+
+             <div className="mb-8 px-2">
+                <h4 className="text-2xl font-black text-slate-900 tracking-tighter mb-2">Ready to invest in real life?</h4>
+                <p className="text-slate-500 text-sm font-medium leading-relaxed">
+                  Transition your digital strategy into the real California property market. Get professional consultation from local experts to start your real-world portfolio.
+                </p>
+             </div>
+
+             <form onSubmit={handleLeadSubmit} className="space-y-5">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Name</label>
+                    <input 
+                      required type="text" placeholder="Your Name" 
+                      className="w-full bg-slate-50 border border-slate-200 px-5 py-3.5 rounded-2xl outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all font-bold"
+                      value={leadForm.name}
+                      onChange={(e) => setLeadForm({ ...leadForm, name: e.target.value })}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Phone</label>
+                    <input 
+                      required type="tel" placeholder="(555) 000-0000" 
+                      className="w-full bg-slate-50 border border-slate-200 px-5 py-3.5 rounded-2xl outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all font-bold"
+                      value={leadForm.phone}
+                      onChange={(e) => setLeadForm({ ...leadForm, phone: e.target.value })}
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Email</label>
+                  <input 
+                    required type="email" placeholder="email@example.com" 
+                    className="w-full bg-slate-50 border border-slate-200 px-5 py-3.5 rounded-2xl outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all font-bold"
+                    value={leadForm.email}
+                    onChange={(e) => setLeadForm({ ...leadForm, email: e.target.value })}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Interested State & City</label>
+                  <input 
+                    required type="text" placeholder="e.g. California, Bakersfield" 
+                    className="w-full bg-slate-50 border border-slate-200 px-5 py-3.5 rounded-2xl outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all font-bold"
+                    value={leadForm.location}
+                    onChange={(e) => setLeadForm({ ...leadForm, location: e.target.value })}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Message</label>
+                  <textarea 
+                    rows={3} placeholder="Tell me about your investment goals..." 
+                    className="w-full bg-slate-50 border border-slate-200 px-5 py-3.5 rounded-2xl outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all font-bold resize-none"
+                    value={leadForm.message}
+                    onChange={(e) => setLeadForm({ ...leadForm, message: e.target.value })}
+                  />
+                </div>
+
+                <div className="p-5 bg-blue-50/50 rounded-2xl border border-blue-100/50">
+                  <button 
+                    type="button"
+                    onClick={() => setLeadForm(prev => ({ ...prev, consent: !prev.consent }))}
+                    className={`flex items-start gap-4 text-left transition-all group`}
+                  >
+                    <div className={`w-6 h-6 rounded-lg border-2 flex items-center justify-center shrink-0 transition-all ${leadForm.consent ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white border-slate-300'}`}>
+                      {leadForm.consent && <i className="fa-solid fa-check text-xs"></i>}
+                    </div>
+                    <p className="text-[11px] font-bold text-slate-600 leading-relaxed">
+                      I agree to accept calls, texts, and emails from AJ Bhuee (Watson Realty) regarding real estate investment opportunities. Standard message and data rates may apply.
+                    </p>
+                  </button>
+                </div>
+
+                <button 
+                  type="submit" 
+                  disabled={!leadForm.consent}
+                  className="w-full bg-slate-900 text-white font-black py-5 rounded-3xl shadow-xl hover:bg-slate-800 transition-all active:scale-95 uppercase tracking-widest text-xs mt-2 disabled:bg-slate-300 disabled:shadow-none"
+                >
+                  Confirm and Connect
+                </button>
+             </form>
+             <button onClick={() => setIsLeadModalOpen(false)} className="w-full mt-6 text-[10px] font-black text-slate-400 uppercase tracking-widest hover:text-slate-600">Close Window</button>
+          </div>
+        </div>
+      )}
+
       <nav className="lg:hidden fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-md border-t border-slate-200 h-24 flex items-stretch justify-between z-40 shadow-[0_-10px_30px_rgba(0,0,0,0.05)]">
         <button onClick={() => setActiveTab('market')} className={`flex-1 flex flex-col items-center justify-center gap-1.5 transition-all ${activeTab === 'market' ? 'text-blue-600 bg-blue-50/50' : 'text-slate-400'}`}>
           <i className="fa-solid fa-store text-lg"></i>
@@ -484,7 +727,6 @@ const App: React.FC = () => {
         </button>
       </nav>
 
-      {/* PROPERTY MODAL */}
       {selectedProperty && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/90 backdrop-blur-lg p-0 lg:p-10">
           <div className="absolute inset-0" onClick={() => setSelectedProperty(null)}></div>
@@ -621,7 +863,7 @@ const App: React.FC = () => {
                                           <p className="text-sm font-bold text-slate-900">{u.name}</p>
                                           <p className="text-[10px] text-slate-500 mt-1">{u.description}</p>
                                           <div className="flex gap-2 mt-2">
-                                            <span className="text-[9px] font-black text-blue-600 uppercase">+{Math.round(u.valueBoost * 100)}% Value</span>
+                                            <span className="text-[9px] font-black text-blue-600 uppercase">ROI: {u.valueBoost}x</span>
                                           </div>
                                         </div>
                                         <div className="mt-6">
@@ -654,6 +896,7 @@ const App: React.FC = () => {
                             <div key={u.id} className={`p-6 rounded-3xl border transition-all flex flex-col items-center text-center ${u.isApplied ? 'bg-green-50 border-green-200' : 'bg-white border-slate-200'}`}>
                               <p className="text-sm font-bold text-slate-900 mb-1">{u.name}</p>
                               <p className="text-[10px] text-slate-500 mb-4 h-10 overflow-hidden">{u.description}</p>
+                              <p className="text-[9px] font-black text-blue-600 uppercase mb-4">ROI: {u.valueBoost}x</p>
                               {u.isApplied ? (
                                 <div className="mt-auto text-[10px] font-bold text-green-600 uppercase"><i className="fa-solid fa-circle-check"></i> Installed</div>
                               ) : (
